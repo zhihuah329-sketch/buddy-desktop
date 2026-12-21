@@ -1,20 +1,8 @@
 <script>
-  /**
-   * The overview.
-   *
-   * The first thing the window shows, so it answers three questions before anything
-   * else: is the service on, which regions are serving, and is anything wrong. The
-   * switches live here because they are the one control a user reaches for without
-   * knowing which account is which.
-   *
-   * The two regions appear together on this page and nowhere else, and only as a
-   * summary: anything that changes state belongs to the region's own page.
-   */
-  import { fly } from 'svelte/transition'
-  import { cubicOut } from 'svelte/easing'
+  import Channels from './Channels.svelte'
   import Switch from './Switch.svelte'
 
-  let { appState, switches, busyKey, onToggleSwitch, onOpen } = $props()
+  let { appState, activity, switches, busyKey, onToggleSwitch, onOpen } = $props()
 
   const REGIONS = [
     { site: 'cn', title: '国内版', host: 'workbuddy.cn' },
@@ -29,23 +17,6 @@
     return accountsOf(site).filter((account) => account.usable === true).length
   }
 
-  /** The health of a region, reduced to one tone. */
-  function toneOf(site) {
-    const total = accountsOf(site).length
-    if (total === 0) return 'idle'
-    if (usableOf(site) === 0) return 'bad'
-    if (usableOf(site) === 1) return 'warn'
-    return 'good'
-  }
-
-  function labelOf(site) {
-    const tone = toneOf(site)
-    if (tone === 'idle') return '未配置'
-    if (tone === 'bad') return '不可用'
-    if (tone === 'warn') return '单账号'
-    return '已就绪'
-  }
-
   /** Accounts that cannot serve a request right now. */
   const attention = $derived((appState?.accounts ?? []).filter((account) => account.usable !== true))
 
@@ -53,11 +24,6 @@
   const totalRequests = $derived(
     (appState?.accounts ?? []).reduce((sum, account) => sum + (account.requests ?? 0), 0)
   )
-
-  /** Whether a region is effectively serving, which accounts for the master switch. */
-  function serving(site) {
-    return switches?.effective?.[site] === true
-  }
 
   /** A region is on but the master is off: worth saying explicitly. */
   function blockedByMaster(site) {
@@ -70,7 +36,7 @@
     <div>
       <span class="eyebrow">BUDDY DESKTOP</span>
       <h1>服务概览</h1>
-      <span class="sub">管理 WorkBuddy 转发线路与账号</span>
+      <span class="sub">管理 WorkBuddy 和 CodeBuddy 模型通道</span>
     </div>
     <div class="head-state" class:live={switches?.master}>
       <span class="head-dot"></span>
@@ -78,10 +44,9 @@
     </div>
   </header>
 
-  <button class="quota-link" onclick={() => onOpen('usage')}>
-    <span><strong>套餐额度</strong><small>查看本周期总额度、剩余积分和本机调用</small></span>
-    <span aria-hidden="true">→</span>
-  </button>
+  {#if appState?.endpoint}
+    <Channels {appState} {activity} {onOpen} />
+  {/if}
 
   <!-- The switches come first: they decide whether anything below can be used. -->
   <section class="block">
@@ -114,34 +79,10 @@
     </div>
   </section>
 
-  <div class="cards">
-    {#each REGIONS as region, index (region.site)}
-      <button
-        class="region-card {region.site}"
-        class:muted={!serving(region.site)}
-        in:fly={{ y: 8, duration: 240, delay: index * 45, easing: cubicOut }}
-        onclick={() => onOpen(region.site)}
-      >
-        <div class="rc-head">
-          <span class="rc-dot {toneOf(region.site)}"></span>
-          <span class="rc-title">{region.title}</span>
-          <span class="rc-host">{region.host}</span>
-        </div>
-
-        <div class="rc-metric">
-          <span class="rc-number">{usableOf(region.site)}</span>
-          <span class="rc-total">/ {accountsOf(region.site).length}</span>
-        </div>
-
-        <div class="rc-foot">
-          <span class="rc-label {toneOf(region.site)}">
-            {serving(region.site) ? labelOf(region.site) : '已暂停'}
-          </span>
-          <span class="rc-go">打开 →</span>
-        </div>
-      </button>
-    {/each}
-  </div>
+  <button class="quota-link" onclick={() => onOpen('usage')}>
+    <span><strong>套餐额度</strong><small>查看本周期总额度、剩余积分和本机调用</small></span>
+    <span aria-hidden="true">→</span>
+  </button>
 
   {#if appState !== null}
     <section class="summary">
@@ -205,12 +146,6 @@
       </section>
     {/if}
 
-    <!-- The endpoint, repeated from settings because it is the value a user copies
-         most often and this is the page they land on. -->
-    <section class="endpoint-strip">
-      <span class="strip-label">接入地址</span>
-      <code class="strip-url">{appState.endpoint}</code>
-    </section>
   {/if}
 </div>
 
@@ -280,13 +215,13 @@
     background: var(--ink-dim);
   }
 
-  .head-appState.live {
+  .head-state.live {
     color: var(--good);
     border-color: rgba(69, 209, 122, 0.3);
     background: var(--good-glow);
   }
 
-  .head-appState.live .head-dot {
+  .head-state.live .head-dot {
     background: var(--good);
   }
 
@@ -314,130 +249,6 @@
     display: flex;
     flex-direction: column;
     gap: 5px;
-  }
-
-  .cards {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
-  }
-
-  .region-card {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px 13px;
-    border-radius: var(--r-lg);
-    border: 1px solid var(--line);
-    background: var(--bg-card);
-    text-align: left;
-    font: inherit;
-    cursor: pointer;
-    position: relative;
-    overflow: hidden;
-    --accent: var(--cn);
-    transition: border-color 150ms var(--ease), transform 150ms var(--ease), opacity 150ms var(--ease);
-  }
-
-  .region-card.ai {
-    --accent: var(--ai);
-  }
-
-  .region-card::before {
-    content: "";
-    position: absolute;
-    inset: 0 0 auto 0;
-    height: 2px;
-    background: linear-gradient(90deg, transparent, var(--accent), transparent);
-    opacity: 0.45;
-  }
-
-  .region-card:hover {
-    border-color: var(--line-strong);
-    transform: translateY(-1px);
-  }
-
-  /* A paused region keeps its layout but loses its colour: the account count is
-     still true, the availability is not. */
-  .region-card.muted {
-    opacity: 0.55;
-  }
-
-  .rc-head {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-  }
-
-  .rc-dot {
-    width: 7px;
-    height: 7px;
-    flex: none;
-    border-radius: 50%;
-    border: 1.4px solid var(--ink-dim);
-  }
-
-  .rc-dot.good { background: var(--good); border-color: var(--good); }
-  .rc-dot.warn { background: var(--warn); border-color: var(--warn); }
-  .rc-dot.bad { background: none; border-color: var(--bad); }
-  .rc-dot.idle { background: none; border-color: var(--ink-dim); }
-
-  .rc-title {
-    font-size: 12.5px;
-    font-weight: 600;
-    color: var(--ink);
-  }
-
-  .rc-host {
-    margin-left: auto;
-    font-size: 10px;
-    color: var(--ink-dim);
-  }
-
-  .rc-metric {
-    display: flex;
-    align-items: baseline;
-    gap: 4px;
-  }
-
-  .rc-number {
-    font-size: 25px;
-    font-weight: 600;
-    letter-spacing: -1px;
-    line-height: 1;
-    color: var(--ink);
-    font-variant-numeric: tabular-nums;
-  }
-
-  .rc-total {
-    font-size: 12px;
-    color: var(--ink-dim);
-  }
-
-  .rc-foot {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-  }
-
-  .rc-label {
-    font-size: 10.5px;
-    color: var(--ink-dim);
-  }
-
-  .rc-label.good { color: var(--good); }
-  .rc-label.warn { color: var(--warn); }
-  .rc-label.bad { color: var(--bad); }
-
-  .rc-go {
-    font-size: 10.5px;
-    color: var(--accent);
-    opacity: 0;
-    transition: opacity 150ms var(--ease);
-  }
-
-  .region-card:hover .rc-go {
-    opacity: 1;
   }
 
   .summary {
@@ -573,25 +384,4 @@
     background: var(--good);
   }
 
-  .endpoint-strip {
-    display: flex;
-    align-items: baseline;
-    gap: 9px;
-    padding: 9px 12px;
-    border-radius: var(--r-md);
-    background: var(--bg-input);
-    border: 1px solid var(--line-soft);
-  }
-
-  .strip-label {
-    flex: none;
-    font-size: 10.5px;
-    color: var(--ink-dim);
-  }
-
-  .strip-url {
-    font-size: 11.5px;
-    color: var(--ink);
-    word-break: break-all;
-  }
 </style>

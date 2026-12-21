@@ -1,6 +1,6 @@
 {
   "name": "buddy-desktop",
-  "version": "0.2.0",
+  "version": "1.1.0",
   "private": false,
   "type": "module",
   "description": "A standalone Windows desktop app for WorkBuddy multi-account pools: quota-aware rotation, OpenAI-compatible forwarding, and a Command Code channel.",
@@ -32,7 +32,7 @@
     "node": ">=20"
   },
   "devDependencies": {
-    "electron": "^44.9.0",
+    "electron": "^45.7.0",
     "postject": "1.0.0-alpha.6"
   }
 }

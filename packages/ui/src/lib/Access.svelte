@@ -154,15 +154,23 @@
 
     {#if appState?.endpoint}
       <div class="usage-hint">
-        在其它工具里这样填，两条线路各用一个地址，互不干扰：<br />
+        在「服务概览」复制地址和模型名，协议选择 OpenAI Chat Completions。<br />
         <br />
-        <strong>WorkBuddy</strong>（deepseek 两个号池）<br />
+        <strong>WorkBuddy · DeepSeek V4.1 Flash</strong><br />
         地址 <code>{appState.endpoint}</code><br />
+        国内版 <code>{appState.models?.includes('deepseek-v4.1-flash-workbuddy-cn') ? 'deepseek-v4.1-flash-workbuddy-cn' : 'deepseek-v4.1-flash-cn'}</code><br />
+        国际版 <code>deepseek-v4.1-flash-ai</code><br />
         <br />
         <strong>Command Code</strong>（Claude / GPT 等 15 个模型）<br />
         地址 <code>{appState.endpoint.replace(/\/v1$/, '/v1/cc')}</code><br />
         <br />
         两边的密钥都填上面生成的 <code>sk-…</code>。创建时选「限定来源」，这一把密钥就只能走对应的线路。
+        <br /><br />
+        <strong>CodeBuddy 国内站 · DeepSeek V4.1 Flash</strong><br />
+        使用上方 WorkBuddy 地址和密钥，协议选 OpenAI Chat Completions。<br />
+        模型 ID <code>deepseek-v4.1-flash-codebuddy-cn</code><br />
+        在 DSH 添加自定义模型时，勾选文本和图片，上下文窗口填 <code>8192</code>。<br />
+        需要在本机 CodeBuddy Code 登录国内站。
       </div>
     {/if}
   </section>

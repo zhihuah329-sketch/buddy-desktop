@@ -27,7 +27,7 @@
 
 import { execFileSync } from 'node:child_process'
 import {
-  cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync
+  cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync
 } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -41,6 +41,7 @@ const BUILD = process.env.BUDDY_BUILD_DIR ?? 'F:\\buddy-desktop-build'
 const STAGE = join(BUILD, 'installer-stage')
 const APP_NAME = 'Buddy Desktop'
 const APP_ID = 'BuddyDesktop'
+const VERSION = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).version
 
 mkdirSync(BUILD, { recursive: true })
 
@@ -143,7 +144,7 @@ mkdirSync(appDir, { recursive: true })
 
 writeFileSync(join(appDir, 'package.json'), JSON.stringify({
   name: 'buddy-desktop',
-  version: '0.1.0',
+  version: VERSION,
   description: 'WorkBuddy 多账号桌面应用',
   main: 'main.cjs',
   type: 'commonjs'
@@ -203,6 +204,40 @@ writeFileSync(join(resources, 'app', 'README.txt'),
   'Buddy Desktop\n\n账号库位于用户目录，不随程序分发。\n', 'utf8')
 
 // 3. Write the installer script.
+const iscc = process.env.BUDDY_ISCC ?? join(process.env.LOCALAPPDATA ?? '', 'Programs', 'Inno Setup 6', 'ISCC.exe')
+if (existsSync(iscc)) {
+  const iss = join(BUILD, 'installer.iss')
+  writeFileSync(iss, '\uFEFF' + `[Setup]
+AppId=BuddyDesktop
+AppName=Buddy Desktop
+AppVersion=${VERSION}
+VersionInfoVersion=${VERSION}.0
+DefaultDirName={localappdata}\\Programs\\BuddyDesktop
+DefaultGroupName=Buddy Desktop
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+OutputDir=${BUILD}
+OutputBaseFilename=BuddyDesktop-Setup
+UninstallDisplayIcon={app}\\electron.exe
+Compression=lzma2/fast
+SolidCompression=yes
+WizardStyle=modern
+CloseApplications=yes
+RestartApplications=no
+[Files]
+Source: "${appRoot}\\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+[Icons]
+Name: "{group}\\Buddy Desktop"; Filename: "{app}\\electron.exe"; WorkingDir: "{app}"
+Name: "{userdesktop}\\Buddy Desktop"; Filename: "{app}\\electron.exe"; WorkingDir: "{app}"
+[Run]
+Filename: "{app}\\electron.exe"; WorkingDir: "{app}"; Description: "Launch Buddy Desktop"; Flags: nowait postinstall skipifsilent unchecked
+`)
+  run('Inno Setup', iscc, ['/Qp', iss])
+  console.log(join(BUILD, 'BuddyDesktop-Setup.exe'))
+  process.exit(0)
+}
 const makensis = findMakensis()
 if (makensis === undefined) {
   console.error('\n找不到 makensis（NSIS）。需要 electron-builder 缓存或已安装 NSIS。')
@@ -282,7 +317,7 @@ Section "Install"
 
   WriteRegStr HKCU "Software\\${APP_ID}" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_ID}" "DisplayName" "${APP_NAME}"
-  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_ID}" "DisplayVersion" "0.1.0"
+  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_ID}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_ID}" "UninstallString" "$INSTDIR\\Uninstall.exe"
   WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_ID}" "DisplayIcon" "$INSTDIR\\electron.exe"
   WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\${APP_ID}" "NoModify" 1

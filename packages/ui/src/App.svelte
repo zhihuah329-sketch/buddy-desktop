@@ -451,6 +451,7 @@
       <div class="page-wrap" in:fade={{ duration: 170 }} out:fade={{ duration: 90 }}>
         {#if page === 'overview'}
           <Overview
+            activity={usage?.activity}
             appState={state}
             switches={state?.switches ?? null}
             busyKey={busy}

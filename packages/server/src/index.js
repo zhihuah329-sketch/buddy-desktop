@@ -68,6 +68,9 @@ import { countChars, estimateMessageTokens, estimateTokens, recordCall, summaris
 import { createKey, publicKeys, updateKey, verifyKey } from './api-keys.js'
 
 const CODEBUDDY_CN_MODEL = 'deepseek-v4.1-flash-codebuddy-cn'
+import { CHAT_MODEL, chatPayload } from './chat-mode.mjs'
+import { GATEWAY_MODEL, gatewayModels, relayGateway } from './local-gateway.mjs'
+const WORKBUDDY_CN_ALIAS = 'deepseek-v4.1-flash-workbuddy-cn'
 
 function codeBuddyState() {
   const installation = codeBuddy.installationState()
@@ -403,7 +406,7 @@ export function buildState(options = {}) {
     electronDebug,
     // What a client may put in `model`, and where to point it. Published here so
     // the page can show the endpoint instead of the user having to guess it.
-    models: [...MODEL_IDS, CODEBUDDY_CN_MODEL],
+    models: [...MODEL_IDS, CODEBUDDY_CN_MODEL, WORKBUDDY_CN_ALIAS, CHAT_MODEL, ...gatewayModels(options.dataDir)],
     codeBuddy: codeBuddyState(),
     endpoint: `http://${servedHost}:${servedPort}/v1`,
     // Command Code is a separate channel with its own models and its own credential,
@@ -463,14 +466,9 @@ export async function startServer(options = {}) {
   const scheduler = new CheckinScheduler({
     dataDir: options.dataDir,
     sites: ['cn'],
-    intervalMs: 6 * 60 * 60 * 1000
+    intervalMs: 30 * 60 * 1000
   })
 
-  // The first check runs shortly after start rather than on the tick, so the page has
-  // a real state to show instead of an empty one for six hours.
-  setTimeout(() => {
-    scheduler.run().catch(() => {})
-  }, 3000)
 
 
   const server = createServer(async (req, res) => {
@@ -539,7 +537,8 @@ export async function startServer(options = {}) {
             id: model,
             object: 'model',
             created: now,
-            owned_by: model === CODEBUDDY_CN_MODEL ? 'codebuddy-cn' : 'workbuddy'
+            owned_by: model === GATEWAY_MODEL ? 'local-gateway' : model === CODEBUDDY_CN_MODEL ? 'codebuddy-cn'
+              : model === WORKBUDDY_CN_ALIAS ? 'workbuddy-cn' : 'workbuddy'
           }))
       res.writeHead(200, {
         'content-type': 'application/json; charset=utf-8',
@@ -641,6 +640,11 @@ export async function startServer(options = {}) {
   })
 
   if (options.autoInstallCodeBuddy !== false) void codeBuddy.ensureCodeBuddy().catch(() => {})
+  const stop = scheduler.start({
+    once(fn, ms) { const t = setTimeout(fn, ms); return () => clearTimeout(t) },
+    every(fn, ms) { const t = setInterval(fn, ms); return () => clearInterval(t) }
+  })
+  server.once('close', stop)
 
   return {
     server,
@@ -670,6 +674,28 @@ async function handleApi(req, url, send, options) {
     // The port this app actually listens on. The generated provider plugin points at
     // it, so handleApi needs it here rather than reaching for startServer's locals.
     port: options.actualPort ?? options.port ?? 5178
+  }
+
+  if (route === 'agents' || route === 'checkin/auto') {
+    const host = req.headers.host
+    if (!isLocalClient(req) || !['127.0.0.1','localhost','[::1]'].some(h => host === h + ':' + scope.port)
+        || req.headers['x-buddy-settings'] !== '1' ||
+        (req.headers.origin && req.headers.origin !== 'http://' + host)) {
+      return send(403, { error: '仅限本机 Buddy 页面。' })
+    }
+    if (route === 'agents' && req.method === 'GET') {
+      const { listAgents } = await import('./agents.mjs')
+      return { agents: listAgents() }
+    }
+    if (req.method !== 'POST' || req.headers.origin !== 'http://' + host) return send(403, {error:'请在本机页面操作。'})
+    const input = await readJson(req)
+    if (route === 'checkin/auto') {
+      if (typeof input?.enabled !== 'boolean') return send(400, {error:'开关无效。'})
+      return { checkin: options.scheduler.setEnabled(input.enabled) }
+    }
+    const { installAgent } = await import('./agents.mjs')
+    try { return installAgent(input?.id, scope.port, input?.model) }
+    catch (e) { return send(400, { error: e.publicMessage || '配置写入失败，请检查文件权限或格式。' }) }
   }
 
   if (route === 'state' && req.method === 'GET') {
@@ -1234,7 +1260,14 @@ async function handleChat(req, res, options) {
     )
   }
 
-  const parsed = parseModel(requested, 'cn')
+  if (requested === GATEWAY_MODEL) return relayGateway(req, res, payload, options, fail)
+  const chat = requested === CHAT_MODEL
+  if (chat) {
+    if (!Array.isArray(payload.messages) || !payload.messages.length) return fail(400, '请提供聊天消息。')
+    payload = chatPayload(payload)
+  }
+  const target = chat ? 'deepseek-v4.1-flash-ai' : requested === WORKBUDDY_CN_ALIAS ? 'deepseek-v4.1-flash-cn' : requested
+  const parsed = parseModel(target, 'cn')
   if (parsed === null) {
     return fail(400, `不认识的模型「${requested}」。可用模型请见 /api/state 的 models。`)
   }
@@ -1255,6 +1288,11 @@ async function handleChat(req, res, options) {
   if (built.ok !== true) return fail(503, built.error)
   const settings = readSettings(options.dataDir)
   const selectedId = settings[parsed.site === 'cn' ? 'selectedCnAccount' : 'selectedAiAccount']
+  const eligible = built.accounts.filter(a => a.site === parsed.site && a.enabled && (!selectedId || a.id === selectedId))
+  if (eligible.length && eligible.every(a => a.expiresAt > 0 && a.expiresAt <= Date.now())) {
+    const region = parsed.site === 'cn' ? '国内版' : '国际版'
+    return fail(503, `WorkBuddy ${region}当前可选账号均已过期，请重新登录对应客户端并在 Buddy Desktop 更新授权。`)
+  }
   if (selectedId && !built.accounts.some((account) => account.site === parsed.site && account.id === selectedId)) {
     return fail(503, '所选账号已移除，请切换账号或恢复自动轮换。')
   }

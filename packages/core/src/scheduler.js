@@ -32,7 +32,11 @@
  */
 
 import { claimCheckin, checkinStatus, readBalance, resolveCredential, accountLabel } from './workbuddy.js'
-import { CHECKIN_OUTCOMES, checkinAll } from './checkin-all.js'
+import { CHECKIN_OUTCOMES, checkinAll, selectCheckinAccounts, summarise } from './checkin-all.js'
+import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
+import { join } from 'node:path'
+import { resolveDataDir } from './discovery.js'
+import { randomUUID } from 'node:crypto'
 import { readVault } from './vault.js'
 import { applyCheckinPrefs } from './checkin-prefs.js'
 
@@ -147,6 +151,12 @@ export class CheckinScheduler {
     this.signal = options.signal
     /** Data directory, so check-in can use a pooled CN account. */
     this.dataDir = options.dataDir
+    this.file = join(resolveDataDir(this.dataDir), 'buddy-auto-checkin.json')
+    try {
+      if (options.enabled == null) this.enabled = JSON.parse(readFileSync(this.file, 'utf8')).enabled !== false
+    } catch (e) {
+      if (e.code !== 'ENOENT') this.enabled = false
+    }
     /**
      * Regions whose accounts take part.
      *
@@ -182,9 +192,32 @@ export class CheckinScheduler {
    * @param options - `force` claims without consulting the day guard.
    * @returns the resulting status snapshot.
    */
+  setEnabled(enabled) {
+    mkdirSync(resolveDataDir(this.dataDir), { recursive: true })
+    const tmp = this.file + '.' + randomUUID() + '.tmp'
+    writeFileSync(tmp, JSON.stringify({ enabled }), { flag: 'wx', mode: 0o600 })
+    renameSync(tmp, this.file)
+    this.enabled = enabled
+    if (enabled) void this.run({ automatic: true })
+    return this.snapshot()
+  }
+
   async run(options = {}) {
     if (this.busy) return this.snapshot()
     this.busy = true
+    const date = cnDate()
+    try {
+      await this.perform(options, date)
+    } catch (error) {
+      this.error = error.message
+    } finally {
+      this.busy = false
+      this.nextAt = Math.min(Date.now() + this.intervalMs, Date.parse(date + 'T00:00:00+08:00') + 86400000)
+    }
+    return this.snapshot()
+  }
+
+  async perform(options, date) {
     try {
       // Read the pool once and visit every eligible account. Checking only the
       // first one left the rest of the pool unclaimed, which looked like the
@@ -202,8 +235,11 @@ export class CheckinScheduler {
         return this.#runSingle(resolved.credential, options)
       }
 
+      const eligible = selectCheckinAccounts(applyCheckinPrefs(vault.accounts, this.prefs), { sites: this.sites })
+      const previous = options.automatic && this.state?.date === date ? this.state.accounts : []
+      const done = new Map(previous.filter(r => ['claimed', 'already'].includes(r.outcome)).map(r => [r.id, r]))
       const run = await checkinAll({
-        accounts: applyCheckinPrefs(vault.accounts, this.prefs),
+        accounts: eligible.filter(a => !done.has(a.id)),
         sites: this.sites,
         signal: this.signal,
         status: checkinStatus,
@@ -212,21 +248,25 @@ export class CheckinScheduler {
         label: accountLabel
       })
 
+      const results = new Map(run.results.map(r => [r.id, r]))
+      run.results = eligible.map(a => done.get(a.id) ?? results.get(a.id)).filter(Boolean)
+      run.summary = summarise(run.results)
+      run.visited = run.results.length
       this.error = undefined
       const now = Date.now()
       this.state = {
-        date: cnDate(now),
+        date,
         // The first account keeps the old single-account fields, so the page and
         // the tools that read them keep working while the full list lives in
         // `accounts`.
         account: run.results.length > 0
           ? { label: run.results[0].label, uid: run.results[0].uid }
           : undefined,
-        checkedIn: run.results.some((r) => r.outcome === CHECKIN_OUTCOMES.claimed
+        checkedIn: run.results.length > 0 && run.results.every((r) => r.outcome === CHECKIN_OUTCOMES.claimed
           || r.outcome === CHECKIN_OUTCOMES.already),
         active: run.results.some((r) => r.outcome !== CHECKIN_OUTCOMES.failed),
         status: run.summary,
-        credits: run.results.reduce((sum, r) => sum + (Number(r.credits) || 0), 0) || undefined,
+        credits: run.results.some(r => r.credits != null) ? run.results.reduce((sum, r) => sum + (Number(r.credits) || 0), 0) : undefined,
         totalCredits: run.results.reduce((sum, r) => sum + (Number(r.totalCredits) || 0), 0) || undefined,
         streakDays: undefined,
         balance: run.results.reduce((sum, r) => sum + (Number(r.balance) || 0), 0) || null,
@@ -251,8 +291,6 @@ export class CheckinScheduler {
     } catch (error) {
       this.error = error instanceof Error ? error.message : String(error)
       return this.snapshot()
-    } finally {
-      this.busy = false
     }
   }
 
@@ -338,7 +376,7 @@ export class CheckinScheduler {
       installed: true,
       signedIn: this.state !== undefined,
       account: this.state?.account,
-      checkin: this.state === undefined ? null : {
+      checkin: this.state?.date !== cnDate() ? null : {
         date: this.state.date,
         checkedIn: this.state.checkedIn,
         active: this.state.active,
@@ -350,8 +388,9 @@ export class CheckinScheduler {
       },
       // Per-account results of the last run. The single-account fields above
       // stay for compatibility, but this is what the page lists.
-      checkinAccounts: recent,
-      checkinVisited: recent.length,
+      checkinAccounts: this.state?.date === cnDate() ? recent : [],
+      checkinVisited: this.state?.date === cnDate() ? recent.length : 0,
+      nextAt: this.enabled ? this.nextAt : null,
       balance: this.state?.balance ?? null,
       autoCheckin: this.enabled,
       busy: this.busy,
@@ -374,15 +413,12 @@ export class CheckinScheduler {
    * @returns a disposer stopping both triggers.
    */
   start(timers) {
-    if (!this.enabled) {
-      this.log('automatic check-in is disabled by configuration')
-      return () => {}
-    }
+    this.nextAt = Date.now() + STARTUP_DELAY_MS
     const tick = () => {
-      this.run().catch(() => {})
+      if (this.enabled && !this.busy && Date.now() >= this.nextAt) this.run({ automatic: true }).catch(() => {})
     }
     const startup = timers.once(tick, STARTUP_DELAY_MS)
-    const recurring = timers.every(tick, this.intervalMs)
+    const recurring = timers.every(tick, 60_000)
     return () => {
       startup()
       recurring()
